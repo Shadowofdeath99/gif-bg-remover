@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>مفرغ خلفيات GIF بالذكاء الاصطناعي</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#0f172a">
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; display: flex; justify-content: center; padding: 20px; margin: 0; }
+    .card { background: #1e293b; padding: 24px; border-radius: 16px; max-width: 480px; width: 100%; text-align: center; box-shadow: 0 10px 25px rgba(0,0,0,0.3); }
+    input[type="file"] { display: none; }
+    .btn { background: #3b82f6; color: white; padding: 12px 24px; border-radius: 10px; cursor: pointer; display: inline-block; font-weight: bold; border: none; margin-top: 10px; text-decoration: none; }
+    .btn-success { background: #10b981; display: none; }
+    .controls { margin: 15px 0; font-size: 14px; color: #cbd5e1; display: flex; align-items: center; justify-content: center; gap: 8px; }
+    #status { margin: 16px 0; color: #94a3b8; font-size: 14px; }
+    .preview-box { margin-top: 16px; min-height: 160px; border: 2px dashed #334155; border-radius: 12px; display: flex; align-items: center; justify-content: center; background-image: linear-gradient(45deg, #334155 25%, transparent 25%), linear-gradient(-45deg, #334155 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #334155 75%), linear-gradient(-45deg, transparent 75%, #334155 75%); background-size: 20px 20px; background-position: 0 0, 0 10px, 10px -10px, -10px 0; }
+    img { max-width: 100%; border-radius: 8px; }
+  </style>
+</head>
+<body>
+<div class="card">
+  <h2>إزالة خلفية GIF المتحركة</h2>
+  <p style="font-size: 13px; color: #94a3b8;">يعمل مجاناً بالكامل داخل جهازك بدون سيرفر</p>
+  <div class="controls">
+    <input type="checkbox" id="fastMode" checked>
+    <label for="fastMode">الوضع السريع للهواتف (تخطي نصف الإطارات)</label>
+  </div>
+  <label for="gifInput" class="btn">اختر ملف GIF</label>
+  <input type="file" id="gifInput" accept="image/gif">
+  <div id="status">في انتظار اختيار ملف...</div>
+  <div class="preview-box" id="previewBox"><span style="color: #64748b; font-size: 13px;">المعاينة ستظهر هنا</span></div>
+  <a id="downloadBtn" class="btn btn-success" download="transparent.gif">تحميل GIF الشفاف</a>
+</div>
+
+<script>
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
+</script>
+
+<script type="module">
+  import { removeBackground } from 'https://jsdelivr.net';
+  import { parseGIF, decompressFrames } from 'https://jsdelivr.net';
+  import GIF from 'https://jsdelivr.net';
+
+  const gifInput = document.getElementById('gifInput');
+  const statusEl = document.getElementById('status');
+  const previewBox = document.getElementById('previewBox');
+  const downloadBtn = document.getElementById('downloadBtn');
+  const fastMode = document.getElementById('fastMode');
+
+  gifInput.addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    downloadBtn.style.display = 'none';
+    statusEl.textContent = 'جاري قراءة إطارات الـ GIF...';
+
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      const gif = parseGIF(arrayBuffer);
+      const frames = decompressFrames(gif, true);
+      if (!frames.length) throw new Error('تعذر قراءة الملف');
+
+      const width = gif.lsd.width;
+      const height = gif.lsd.height;
+      const step = fastMode.checked && frames.length > 6 ? 2 : 1;
+
+      const gifEncoder = new GIF({
+        workers: 2, quality: 10, width, height, transparent: 0x00FF00,
+        workerScript: await getWorkerUrl()
+      });
+
+      const tempCanvas = document.createElement('canvas');
+      tempCanvas.width = width; tempCanvas.height = height;
+      const tempCtx = tempCanvas.getContext('2d');
+      const frameCanvas = document.createElement('canvas');
+      const frameCtx = frameCanvas.getContext('2d');
+
+      for (let i = 0; i < frames.length; i++) {
+        const frame = frames[i];
+        frameCanvas.width = frame.dims.width; frameCanvas.height = frame.dims.height;
+        const imgData = frameCtx.createImageData(frame.dims.width, frame.dims.height);
+        imgData.data.set(frame.patch);
+        frameCtx.putImageData(imgData, 0, 0);
+
+        if (frame.disposalType === 2) tempCtx.clearRect(0, 0, width, height);
+        tempCtx.drawImage(frameCanvas, frame.dims.left, frame.dims.top);
+
+        if (i % step !== 0) continue;
+
+        statusEl.textContent = `معالجة إطار ${i + 1} من ${frames.length}...`;
+        const blob = await new Promise(res => tempCanvas.toBlob(res, 'image/png'));
+        const transparentBlob = await removeBackground(blob);
+        const transparentImg = await createImageBitmap(transparentBlob);
+
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = width; outCanvas.height = height;
+        const outCtx = outCanvas.getContext('2d');
+        outCtx.fillStyle = '#00FF00';
+        outCtx.fillRect(0, 0, width, height);
+        outCtx.drawImage(transparentImg, 0, 0);
+
+        gifEncoder.addFrame(outCanvas, { delay: (frame.delay || 100) * step, copy: true });
+      }
+
+      statusEl.textContent = 'جاري تجميع الـ GIF الشفاف...';
+      gifEncoder.on('finished', (resultBlob) => {
+        const url = URL.createObjectURL(resultBlob);
+        previewBox.innerHTML = `<img src="${url}">`;
+        downloadBtn.href = url;
+        downloadBtn.style.display = 'inline-block';
+        statusEl.textContent = 'تم التفريغ بنجاح!';
+      });
+      gifEncoder.render();
+    } catch (err) {
+      statusEl.textContent = 'خطأ: ' + err.message;
+    }
+  });
+
+  async function getWorkerUrl() {
+    const res = await fetch('https://jsdelivr.net');
+    const text = await res.text();
+    return URL.createObjectURL(new Blob([text], { type: 'application/javascript' }));
+  }
+</script>
+</body>
+</html>
